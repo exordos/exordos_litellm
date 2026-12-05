@@ -1,0 +1,284 @@
+name: litellm
+tags:
+- user
+description: OpenAI-compatible AI gateway for 100+ LLM providers with virtual keys, budgets, spend tracking and an admin dashboard.
+schema_version: 1
+version: "{{ version }}"
+api_version: v1
+requirements:
+  core:
+    from_version: 0.0.0
+  dbaas:
+    from_version: 2.2.4
+imports:
+  var_default_cores:
+    element: $core
+    kind: resource
+    link: $core.vs.variables.$default_cores
+  var_default_ram:
+    element: $core
+    kind: resource
+    link: $core.vs.variables.$default_ram
+  pg18:
+    element: $dbaas
+    kind: resource
+    link: $dbaas.types.postgres.versions.$pg18
+  core_lb:
+    element: $core
+    kind: resource
+    link: $core.network.lb.$core_lb
+resources:
+  $core.compute.nodes:
+    litellm_node:
+      name: litellm
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      cores: $litellm.imports.$var_default_cores:value
+      ram: $litellm.imports.$var_default_ram:value
+      disk_spec:
+        kind: disks
+        disks:
+        - size: 20
+          image: "{{ images.litellm }}"
+          label: root
+        - size: $core.vs.variables.$litellm_data_disk_size:value
+          label: data
+  $core.vs.variables:
+    litellm_realm_ingress_ipv4:
+      name: litellm_realm_ingress_ipv4
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      setter:
+        kind: selector
+        selector_strategy: latest
+    litellm_realm_public_scheme:
+      name: litellm_realm_public_scheme
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      setter:
+        kind: selector
+        selector_strategy: latest
+    litellm_data_disk_size:
+      name: litellm_data_disk_size
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      setter:
+        kind: selector
+        selector_strategy: latest
+  $core.vs.values:
+    litellm_realm_ingress_ipv4:
+      name: litellm_realm_ingress_ipv4
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      variable: $core.vs.variables.$litellm_realm_ingress_ipv4:uuid
+      value: 10.20.0.2
+    litellm_realm_public_scheme:
+      name: litellm_realm_public_scheme
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      variable: $core.vs.variables.$litellm_realm_public_scheme:uuid
+      value: https
+    litellm_data_disk_size:
+      name: litellm data disk size
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      value: 5
+      variable: $core.vs.variables.$litellm_data_disk_size:uuid
+  $core.config.configs:
+    litellm_env:
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      path: /etc/litellm/litellm.env
+      target:
+        kind: node
+        node: $core.compute.nodes.$litellm_node:uuid
+      on_change:
+        kind: shell
+        command: systemctl restart 'exordos_srv_litellm-*'
+      body:
+        kind: text
+        content: |
+          f"
+          # External domain the gateway is reached on. The realm's published address is provided as EXORDOS_PUBLIC_URL.
+          # domain: the deployer's own domain - none yet; the address the realm publishes the application at is EXORDOS_PUBLIC_URL.
+          # Number of proxy worker processes.
+          NUM_WORKERS=1
+          # Initial admin dashboard username.
+          UI_USERNAME=admin
+          # PRODUCTION stops the proxy from loading a .env file from the working directory.
+          LITELLM_MODE=PRODUCTION
+          # External base URL the gateway advertises: the realm-published address.
+          PROXY_BASE_URL='{$core.vs.variables.$litellm_realm_public_scheme:value}://{$core.dns.domains.records.$litellm_dns:full_name}'
+          # Path to the pre-generated Prisma CLI used for schema migrations.
+          PRISMA_CLI_PATH=/opt/prisma/binaries/node_modules/.bin/prisma
+          # Optional path to a litellm config.yaml with model definitions; with STORE_MODEL_IN_DB models can be managed in the dashboard instead.
+          # CONFIG_FILE_PATH: left unset on purpose - an empty value is a value, not unset (handbook); the deployer adds it as a setting when they ship a config file.
+          # Manage the model list from the dashboard/database instead of a config file.
+          STORE_MODEL_IN_DB=True
+          # Disable Prisma CLI update checks.
+          CHECKPOINT_DISABLE=1
+          # Keep the Prisma CLI offline; engines are pre-generated at install.
+          PRISMA_OFFLINE_MODE=true
+          # Writable directory the proxy copies Prisma migrations into for schema updates.
+          LITELLM_MIGRATION_DIR=/var/lib/litellm/migrations
+          # Directory holding the pre-generated Prisma CLI and query engine (baked at install).
+          PRISMA_BINARY_CACHE_DIR=/opt/prisma/binaries
+          # Use the standalone Prisma query engine binary.
+          PRISMA_CLI_QUERY_ENGINE_TYPE=binary
+          # Do not regenerate the Prisma client at package install time.
+          PRISMA_SKIP_POSTINSTALL_GENERATE=1
+          # The pre-baked Prisma engines carry no download checksum manifest (the project's own image sets these two).
+          PRISMA_ENGINES_CHECKSUM_IGNORE_MISSING=1
+          PRISMA_HIDE_UPDATE_MESSAGE=1
+          # Trust the realm load balancer's X-Forwarded-* headers (uvicorn forwarded_allow_ips).
+          FORWARDED_ALLOW_IPS='{$core.vs.variables.$litellm_realm_ingress_ipv4:value}'
+          # Switched off (the plan's dependencies): Redis (response cache, rate limiting, cross-instance key cache).
+          # REDIS_URL: left unset - off without it.
+          # Switched off (the plan's dependencies): ClickHouse for detailed spend logs.
+          # SPEND_LOGS_URL: left unset - off without it.
+          # Switched off (the plan's dependencies): Upstream LLM provider APIs (OpenAI, Anthropic, ...).
+          # OPENAI_API_KEY: left unset - off without it.
+          # ANTHROPIC_API_KEY: left unset - off without it.
+          # Switched off (the plan's dependencies): E-mail (invites, password resets, budget alerts).
+          # SMTP_HOST: left unset - off without it.
+          # SENDGRID_API_KEY: left unset - off without it.
+          # RESEND_API_KEY: left unset - off without it.
+          # Switched off (the plan's dependencies): SSO identity providers (Google, Microsoft, generic OIDC, SAML).
+          # GOOGLE_CLIENT_ID: left unset - off without it.
+          # GOOGLE_CLIENT_SECRET: left unset - off without it.
+          # MICROSOFT_CLIENT_ID: left unset - off without it.
+          # MICROSOFT_CLIENT_SECRET: left unset - off without it.
+          # GENERIC_CLIENT_ID: left unset - off without it.
+          # GENERIC_CLIENT_SECRET: left unset - off without it.
+          # Switched off (the plan's dependencies): Cloud secret managers (AWS SM/KMS, Azure Key Vault, Google KMS, Vault).
+          # USE_AWS_KMS: left unset - off without it.
+          # AZURE_KEY_VAULT_URI: left unset - off without it.
+          # HCP_VAULT_TOKEN: left unset - off without it.
+          # Switched off (the plan's dependencies): Object storage for the config file (S3/GCS).
+          # LITELLM_CONFIG_BUCKET_TYPE: left unset - off without it.
+          # LITELLM_CONFIG_BUCKET_NAME: left unset - off without it.
+          # LITELLM_CONFIG_BUCKET_OBJECT_KEY: left unset - off without it.
+          # Switched off (the plan's dependencies): Telemetry and observability backends (LiteLLM telemetry, Datadog, Sentry, Langfuse, OTLP).
+          LITELLM_TELEMETRY_DISABLED=true
+          # LITELLM_TELEMETRY_DESTINATION: left unset - off without it.
+          # USE_DDTRACE: left unset - off without it.
+          # SENTRY_DSN: left unset - off without it.
+          # LANGFUSE_PUBLIC_KEY: left unset - off without it.
+          # LANGFUSE_SECRET_KEY: left unset - off without it.
+          DATABASE_URL='postgresql://{$dbaas.types.postgres.instances.$litellm_postgres.users.$litellm_postgres_user:name}:{$core.secret.passwords.$litellm_postgres_password:value}@{$dbaas.types.postgres.instances.$litellm_postgres:join(ipsv4)}:5432/{$dbaas.types.postgres.instances.$litellm_postgres.databases.$litellm_postgres_db:name}'
+          UI_PASSWORD='{$core.secret.passwords.$litellm_secret_ui_password:value}'
+          LITELLM_SALT_KEY='{$core.secret.passwords.$litellm_secret_litellm_salt_key:value}'
+          LITELLM_MASTER_KEY='{$core.secret.passwords.$litellm_secret_litellm_master_key:value}'
+          # The address users open the application at, as the realm publishes it: its base URL, allowed hosts and origins.
+          EXORDOS_PUBLIC_URL='{$core.vs.variables.$litellm_realm_public_scheme:value}://{$core.dns.domains.records.$litellm_dns:full_name}'
+          "
+  $core.em.services:
+    litellm_proxy:
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      name: litellm-proxy
+      path: /opt/litellm/exordos/images/run.sh . litellm --host 0.0.0.0 --port 4000
+      user: root
+      target:
+        kind: node
+        node: $core.compute.nodes.$litellm_node:uuid
+      service_type:
+        kind: simple
+        count: 1
+      target_status: enabled
+  $litellm.imports.$core_lb.backend_pools:
+    litellm_ui_pool:
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      parent: $litellm.imports.$core_lb:uuid
+      endpoints:
+      - kind: host
+        host: $core.compute.nodes.$litellm_node:default_network:ipv4
+        port: 4000
+        weight: 1
+  $core.dns.domains.records:
+    litellm_dns:
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      domain: b8617d7e-7ad0-4bd3-9cf4-4ee2b7a886b8
+      type: A
+      record:
+        kind: A
+        name: litellm
+        address: $core.vs.variables.$litellm_realm_ingress_ipv4:value
+  $litellm.imports.$core_lb.vhosts:
+    litellm_http:
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      parent: $litellm.imports.$core_lb:uuid
+      domains:
+      - $core.dns.domains.records.$litellm_dns:full_name
+      protocol: http
+      port: 80
+  $core.network.lb.$core_lb.vhosts.$litellm_http.routes:
+    litellm_ui_route:
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      parent: $core.network.lb.$core_lb.vhosts.$litellm_http:uuid
+      condition:
+        kind: prefix
+        value: /
+        allowed_ips:
+        - 0.0.0.0/0
+        actions:
+        - kind: backend
+          pool: $core.network.lb.$core_lb.backend_pools.$litellm_ui_pool:uuid
+          protocol:
+            kind: http
+        modifiers:
+        - kind: auto_header
+          headers:
+          - Host
+          - X-Forwarded-For
+          - X-Forwarded-Port
+          - X-Forwarded-Proto
+          - X-Forwarded-Prefix
+  $core.secret.passwords:
+    litellm_postgres_password:
+      name: litellm_postgres_password
+      description: litellm database password
+      constructor:
+        kind: plain
+      method: AUTO_HEX
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+    litellm_secret_ui_password:
+      name: litellm_secret_ui_password
+      description: litellm UI_PASSWORD
+      constructor:
+        kind: plain
+      method: AUTO_HEX
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+    litellm_secret_litellm_salt_key:
+      name: litellm_secret_litellm_salt_key
+      description: litellm LITELLM_SALT_KEY
+      constructor:
+        kind: plain
+      method: AUTO_HEX
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+    litellm_secret_litellm_master_key:
+      name: litellm_secret_litellm_master_key
+      description: litellm LITELLM_MASTER_KEY
+      constructor:
+        kind: plain
+      method: AUTO_HEX
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+  $dbaas.types.postgres.instances:
+    litellm_postgres:
+      name: litellm-postgres
+      nodes_number: 1
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      cpu: 1
+      ram: 1024
+      disk_size: 15
+      version: $litellm.imports.$pg18:uuid
+  $dbaas.types.postgres.instances.$litellm_postgres.users:
+    litellm_postgres_user:
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      name: litellm_postgres_user
+      password: $core.secret.passwords.$litellm_postgres_password:value
+      instance: $dbaas.types.postgres.instances.$litellm_postgres:uuid
+  $dbaas.types.postgres.instances.$litellm_postgres.databases:
+    litellm_postgres_db:
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      name: litellm_postgres_db
+      owner: $dbaas.types.postgres.instances.$litellm_postgres.users.$litellm_postgres_user:uuid
+      instance: $dbaas.types.postgres.instances.$litellm_postgres:uuid
+exports:
+  var_litellm_realm_ingress_ipv4:
+    link: $core.vs.variables.$litellm_realm_ingress_ipv4
+  var_litellm_realm_public_scheme:
+    link: $core.vs.variables.$litellm_realm_public_scheme
+  elementizer_publication_pool_litellm_ui_pool:
+    link: $core.network.lb.$core_lb.backend_pools.$litellm_ui_pool

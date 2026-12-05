@@ -1,0 +1,16 @@
+build:
+  deps:
+  - dst: /opt/litellm/exordos
+    path:
+      src: .
+  elements:
+  - manifest: manifests/litellm.yaml.j2
+    images:
+    - name: litellm
+      format: zst
+      profile: exordos_base
+      script: images/install.sh
+      override:
+        disk_size: 20G
+        memory: 7000
+  - manifest: manifests/litellm_publication.yaml.j2
